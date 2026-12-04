@@ -48,6 +48,11 @@ function activate(context) {
     )
     exports.provider = provider
     registerCommands(context)
+    context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => {
+        if (event.affectsConfiguration('Drakonwidget.branchIconAlignment')) {
+            DEP.activeWebviews.forEach(sendLayoutSettings);
+        }
+    }));
     updateThemeForAllPanels()
 }
 
@@ -121,6 +126,30 @@ async function generateOutput(generationType) {
         );
         console.error('Ошибка:', error)
     }
+}
+
+function getBranchIconAlignment() {
+    return vscode.workspace.getConfiguration('Drakonwidget')
+        .get('branchIconAlignment', 'bottom') === 'top' ? 'top' : 'bottom';
+}
+
+function sendLayoutSettings(panel) {
+    panel.webview.postMessage({
+        command: 'setBranchIconAlignment',
+        alignment: getBranchIconAlignment()
+    });
+}
+
+async function toggleBranchIconAlignment() {
+    const config = vscode.workspace.getConfiguration('Drakonwidget');
+    const alignment = getBranchIconAlignment() === 'top' ? 'bottom' : 'top';
+    const inspected = config.inspect('branchIconAlignment');
+    const target = inspected && inspected.workspaceValue !== undefined
+        ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+    await config.update('branchIconAlignment', alignment, target);
+    vscode.window.showInformationMessage(
+        'ДРАКОН: иконки на ветках ' + (alignment === 'top' ? 'сверху' : 'снизу')
+    );
 }
 
 function toggleShowIds() {
@@ -260,6 +289,7 @@ async function getWebviewContent(context, resourcesUri, theme, namespace) {
         /\${namespace}/g,
         namespace
     )
+    html = html.replace('${branchIconAlignment}', JSON.stringify(getBranchIconAlignment()));
     log("getWebviewContent completed")
     return html
 }
@@ -520,6 +550,9 @@ function parseNotationForWebview(webviewPanel, text) {
 }
 
 function registerCommands(context) {
+    context.subscriptions.push(
+        vscode.commands.registerCommand('drakon.toggleBranchIconAlignment', toggleBranchIconAlignment)
+    );
     // Existing commands
     context.subscriptions.push(
         vscode.commands.registerCommand('drakon.newDiagram', newDiagram)
@@ -959,7 +992,9 @@ async function resolveCustomTextEditor(document, webviewPanel) {
                     await currentUpdate;
                 }
                 return ;
-                case 'checkReady': webviewPanel
+                case 'checkReady':
+                sendLayoutSettings(webviewPanel);
+                webviewPanel
                 .webview.postMessage(
                     {
                         command: 'ready',
@@ -977,6 +1012,7 @@ async function resolveCustomTextEditor(document, webviewPanel) {
                 e.webviewPanel.visible
             );
             if (e.webviewPanel.visible) {
+                sendLayoutSettings(webviewPanel);
                 const content = document.getText();
                 const diagram = content ? JSON
                 .parse(content): {

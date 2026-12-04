@@ -2,7 +2,7 @@
   "name": "drakonwidget-for-vscode",
   "displayName": "Drakonwidget for vscode",
   "description": "Расширение для работы с диаграммами Drakon в VS Code",
-  "version": "0.1.22",
+  "version": "0.1.24",
   "publisher": "VitalyAdadurov",
   "engines": {
     "vscode": "^1.99.0"
@@ -16,6 +16,14 @@
     "configuration": {
       "title": "Drakonwidget",
       "properties": {
+        "Drakonwidget.branchIconAlignment": {
+          "type": "string",
+          "enum": ["bottom", "top"],
+          "enumDescriptions": ["Снизу, ближе к слиянию веток", "Сверху, ближе к началу веток"],
+          "default": "bottom",
+          "scope": "window",
+          "description": "Расположение иконок на ветках ДРАКОН. Сохраняется в настройках VS Code, без изменения схемы."
+        },
         "Drakonwidget.languageForPseudoCode": {
           "type": "string",
           "default": "ru",
@@ -24,6 +32,11 @@
       }
     },
     "commands": [
+      {
+        "command": "drakon.toggleBranchIconAlignment",
+        "title": "Переключить расположение иконок на ветках",
+        "category": "ДРАКОН"
+      },
       {
         "command": "drakon.generateAST",
         "title": "Генерировать AST",

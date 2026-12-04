@@ -17774,8 +17774,24 @@ function positionLevels(visuals) {
                 h = leftHeight;
             }
             distance = h + down.h + metre;
-            linkLevels(visuals, down.level, node.level, distance);
+            if (visuals.config.branchIconAlignment === 'top') {
+                linkLevels(visuals, node.level, down.level, distance);
+            } else {
+                linkLevels(visuals, down.level, node.level, distance);
+            }
         }
+    }
+    if (visuals.config.branchIconAlignment === 'top') {
+        calculateSkewerPos(visuals.levels, visuals.levelLinks, visuals.header.level, 0);
+        // Addresses terminate silhouette branches and stay next to the common floor.
+        for (id in visuals.nodes) {
+            node = visuals.nodes[id];
+            if (node.type === 'address' && node.down) {
+                down = getDown(node);
+                node.level.coord = down.level.coord - down.h - node.h - metre;
+            }
+        }
+        return;
     }
     lowest = getLowestLevel(visuals);
     calculateSkewerPos(visuals.levels, visuals.levelLinks, lowest, 0);

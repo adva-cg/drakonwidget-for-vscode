@@ -19,6 +19,8 @@
 
 var m
 m = {}
+m.branchIconAlignment = typeof INITIAL_BRANCH_ICON_ALIGNMENT === 'string'
+    ? INITIAL_BRANCH_ICON_ALIGNMENT : 'bottom'
 m.iconSize = 20
 m.widgets
 m.drakon
@@ -226,6 +228,7 @@ function buildConfig() {
     config.font = "14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
     config.canvasLabels = "12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
     config.showIds = localStorage.getItem("showIds") === "true"
+    config.branchIconAlignment = m.branchIconAlignment
     return config
 }
 
@@ -558,7 +561,16 @@ function eventListener(event) {
     var _sw_9, currentDiagram, diagram, diagramStr;
     if (event.data) {
         _sw_9 = event.data.command;
-        if (_sw_9 === 'toggleShowIds') {
+        if (_sw_9 === 'setBranchIconAlignment') {
+            const alignment = event.data.alignment === 'top' ? 'top' : 'bottom';
+            m.branchIconAlignment = alignment;
+            if (m.drakon && m.drakon.config && m.drakon.config.branchIconAlignment !== alignment) {
+                m.drakon.config.branchIconAlignment = alignment;
+                if (m.drakon.edit && m.drakon.edit.diagram) {
+                    m.drakon.redraw();
+                }
+            }
+        } else if (_sw_9 === 'toggleShowIds') {
             toggleShowIds();
         } else if (_sw_9 === 'showItem') {
             if (event.data.itemId && m.drakon) {
