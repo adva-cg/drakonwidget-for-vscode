@@ -74,6 +74,7 @@ function editorHarness() {
     const filename = 'test.drakon';
     const initialText = JSON.stringify({ type: 'drakon', items: {} });
     let text = initialText;
+    let diskText = initialText;
     let onChange, onSave, onMessage, onFileChange, onDispose, answer;
     const uri = { toString: () => filename };
     const document = { uri, fileName: filename, isDirty: false, getText: () => text };
@@ -91,18 +92,27 @@ function editorHarness() {
     const subscriptions = { dispose() {} };
     const vscode = {
         RelativePattern: class {},
+        Range: class {},
+        WorkspaceEdit: class { replace(uri, range, replacement) { this.text = replacement; } },
         Uri: { joinPath: () => uri },
         ColorThemeKind: { Light: 1 },
         window: {
             activeColorTheme: { kind: 1 },
             showErrorMessage: message => assert.fail(message),
-            showWarningMessage: message => {
-                warnings.push(message);
-                return new Promise(resolve => { answer = resolve; });
+            showWarningMessage: (message, options, ...actions) => {
+                warnings.push({ message, options, actions });
+                return new Promise(resolve => {
+                    answer = title => resolve(actions.find(action => action.title === title));
+                });
             }
         },
         workspace: {
-            fs: { readFile: async () => Buffer.from(text) },
+            fs: { readFile: async () => Buffer.from(diskText) },
+            applyEdit: async edit => {
+                text = edit.text;
+                document.isDirty = text !== diskText;
+                return true;
+            },
             createFileSystemWatcher: () => ({
                 onDidChange: callback => { onFileChange = callback; },
                 onDidCreate() {},
@@ -119,9 +129,11 @@ function editorHarness() {
         loadStoredCustomThemesIntoWebview() {},
         log() {}
     };
+    const replaceStart = source.indexOf('async function replaceDiagramDocumentText(');
+    const replaceEnd = source.indexOf('async function handleDiagramUpdate(', replaceStart);
     const start = source.indexOf('async function resolveCustomTextEditor(');
     const end = source.indexOf('async function saveToNewFile(', start);
-    vm.runInNewContext(source.slice(start, end), sandbox);
+    vm.runInNewContext(source.slice(replaceStart, replaceEnd) + source.slice(start, end), sandbox);
     const edits = [];
     const provider = {
         context: { globalState: { get: () => undefined } },
@@ -129,13 +141,15 @@ function editorHarness() {
         handleDiagramUpdate: async (target, diagram) => { edits.push(diagram); return target; }
     };
     return {
-        warnings, messages, edits,
+        warnings, messages, edits, document,
+        getDiskText: () => diskText,
         async open() {
             await sandbox.resolveCustomTextEditor.call(provider, document, panel);
             await onMessage({ command: 'editorReady' });
         },
         async change(content, ownSave = false) {
             text = JSON.stringify({ type: 'drakon', items: { a: { type: 'action', content } } });
+            diskText = text;
             if (ownSave) {
                 onSave(document);
             } else {
@@ -159,6 +173,8 @@ describe('external diagram changes', () => {
         await editor.open();
         await editor.change('external');
         assert.equal(editor.warnings.length, 1);
+        assert.equal(editor.warnings[0].options.modal, true);
+        assert.equal(editor.warnings[0].actions.find(action => action.title === 'Оставить текущую').isCloseAffordance, true);
         assert.equal(editor.messages.some(message => message.command === 'reloadDiagram'), false);
         await editor.edit(diagram('stale'));
         assert.equal(editor.edits.length, 0);
@@ -168,6 +184,20 @@ describe('external diagram changes', () => {
         assert.equal(editor.messages.at(-1).pending, false);
         await editor.edit(diagram('restored by Undo'));
         assert.equal(editor.edits.length, 1);
+        editor.dispose();
+    });
+
+    it('keeps the previous diagram as unsaved edits when the reload is declined', async () => {
+        const editor = editorHarness();
+        await editor.open();
+        const previous = editor.document.getText();
+        await editor.change('external');
+        await editor.reply('Оставить текущую');
+        assert.equal(editor.document.getText(), previous);
+        assert.equal(editor.document.isDirty, true);
+        assert.equal(JSON.parse(editor.getDiskText()).items.a.content, 'external');
+        assert.equal(editor.messages.some(message => message.command === 'reloadDiagram'), false);
+        assert.equal(editor.messages.at(-1).pending, false);
         editor.dispose();
     });
 

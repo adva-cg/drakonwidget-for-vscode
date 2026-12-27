@@ -2,7 +2,7 @@
   "name": "drakonwidget-for-vscode",
   "displayName": "Drakonwidget for vscode",
   "description": "Расширение для работы с диаграммами Drakon в VS Code",
-  "version": "0.1.25",
+  "version": "0.1.27",
   "publisher": "VitalyAdadurov",
   "engines": {
     "vscode": "^1.99.0"
@@ -32,6 +32,16 @@
       }
     },
     "commands": [
+      {
+        "command": "drakon.findIconText",
+        "title": "Поиск текста в иконах",
+        "category": "ДРАКОН"
+      },
+      {
+        "command": "drakon.goToIconById",
+        "title": "Перейти к иконе по ID",
+        "category": "ДРАКОН"
+      },
       {
         "command": "drakon.toggleBranchIconAlignment",
         "title": "Переключить расположение иконок на ветках",
@@ -91,6 +101,20 @@
         "command": "drakon.insertFromNotation",
         "title": "Вставить из нотации",
         "category": "ДРАКОН"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "drakon.findIconText",
+        "key": "ctrl+f",
+        "mac": "cmd+f",
+        "when": "activeCustomEditorId == drakonEditor && !inputFocus && !terminalFocus"
+      },
+      {
+        "command": "drakon.goToIconById",
+        "key": "ctrl+g",
+        "mac": "cmd+g",
+        "when": "activeCustomEditorId == drakonEditor && !inputFocus && !terminalFocus"
       }
     ],
     "customEditors": [

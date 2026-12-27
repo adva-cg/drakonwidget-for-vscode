@@ -308,17 +308,21 @@ function getWorkspaceFolder() {
     }
 }
 
+async function replaceDiagramDocumentText(document, text) {
+    if (text === document.getText()) {
+        return;
+    }
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(document.uri, new vscode.Range(0, 0, document.lineCount, 0), text);
+    if (!await vscode.workspace.applyEdit(edit)) {
+        throw new Error('VS Code rejected the document edit');
+    }
+}
+
 async function handleDiagramUpdate(document, diagram, webviewPanel) {
     const { name, id, ...content } = diagram;
     const currentName = path.basename(document.fileName, '.' + diagram.type);
-    const text = JSON.stringify(content, null, 2);
-    if (text !== document.getText()) {
-        const edit = new vscode.WorkspaceEdit();
-        edit.replace(document.uri, new vscode.Range(0, 0, document.lineCount, 0), text);
-        if (!await vscode.workspace.applyEdit(edit)) {
-            throw new Error('VS Code rejected the document edit');
-        }
-    }
+    await replaceDiagramDocumentText(document, JSON.stringify(content, null, 2));
 
     if (currentName === name) {
         return document;
@@ -471,6 +475,14 @@ function parseNotationForWebview(webviewPanel, text) {
 }
 
 function registerCommands(context) {
+    for (const command of ['goToIconById', 'findIconText']) {
+        context.subscriptions.push(
+            vscode.commands.registerCommand('drakon.' + command, () => {
+                const panel = Array.from(DEP.activeWebviews).find(panel => panel.active);
+                return panel?.webview.postMessage({ command });
+            })
+        );
+    }
     context.subscriptions.push(
         vscode.commands.registerCommand('drakon.toggleBranchIconAlignment', toggleBranchIconAlignment)
     );
@@ -614,6 +626,7 @@ async function resolveCustomTextEditor(document, webviewPanel) {
     let displayedText = document.getText();
     let diskText = displayedText;
     let externalText;
+    let pendingDiagramEdit;
     let askingToReload = false;
     let editorReady = false;
     let disposed = false;
@@ -652,48 +665,67 @@ async function resolveCustomTextEditor(document, webviewPanel) {
         }
         askingToReload = true;
         const offeredText = externalText;
-        const reload = 'Перечитать';
+        const reload = { title: 'Перечитать' };
         try {
             const answer = await vscode.window.showWarningMessage(
-                'Файл «' + filename + '» изменился. Перечитать схему?', reload, 'Позже'
+                'Файл «' + filename + '» изменился. Перечитать схему?',
+                {
+                    modal: true,
+                    detail: 'Можно оставить открытую схему и сохранить её позже через Ctrl+S.'
+                },
+                reload,
+                { title: 'Оставить текущую', isCloseAffordance: true }
             );
-            if (answer !== reload || disposed || !webviewPanel.active) {
-                return;
-            }
             await DEP.updateQueue.get(updateKey);
             if (disposed || !webviewPanel.active || externalText === undefined) {
                 return;
             }
 
-            // Сначала проверяем содержимое. Revert File сбрасывает буфер VS Code к файлу.
+            const shouldReload = answer?.title === reload.title;
             const incomingText = decode.decode(await vscode.workspace.fs.readFile(document.uri));
-            diagramFromText(incomingText);
+            if (shouldReload) {
+                diagramFromText(incomingText);
+            }
             if (disposed || !webviewPanel.active) {
                 return;
             }
-            if (document.isDirty || document.getText() !== incomingText) {
+            const shouldRefreshBuffer = document.isDirty ? shouldReload : document.getText() !== incomingText;
+            if (shouldRefreshBuffer) {
                 const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
                 if (!(input instanceof vscode.TabInputCustom) || input.uri.toString() !== updateKey) {
                     return;
                 }
                 await vscode.commands.executeCommand('workbench.action.files.revert');
-            }
-            if (disposed || document.isDirty) {
-                throw new Error('VS Code не перечитал документ');
-            }
-            const text = document.getText();
-            const diagram = diagramFromText(text);
-            if (text !== displayedText) {
-                const posted = await webviewPanel.webview.postMessage({ command: 'reloadDiagram', diagram });
-                if (!posted) {
-                    return;
+                if (disposed || document.isDirty || document.getText() !== incomingText) {
+                    throw new Error('VS Code не перечитал документ');
                 }
-                displayedText = text;
             }
-            diskText = text;
-            setExternalText(undefined);
+
+            if (shouldReload) {
+                const text = document.getText();
+                if (text !== displayedText || pendingDiagramEdit) {
+                    const posted = await webviewPanel.webview.postMessage({
+                        command: 'reloadDiagram', diagram: diagramFromText(text)
+                    });
+                    if (!posted) {
+                        return;
+                    }
+                    displayedText = text;
+                }
+            } else if (pendingDiagramEdit) {
+                updateDocument = await this.handleDiagramUpdate(document, pendingDiagramEdit, webviewPanel);
+                displayedText = updateDocument.getText();
+            } else {
+                await replaceDiagramDocumentText(document, displayedText);
+                displayedText = document.getText();
+            }
+            pendingDiagramEdit = undefined;
+            diskText = incomingText;
+            if (externalText === incomingText || externalText === offeredText) {
+                setExternalText(undefined);
+            }
         } catch (error) {
-            vscode.window.showErrorMessage('Не удалось перечитать схему: ' + error.message);
+            vscode.window.showErrorMessage('Не удалось обработать изменение файла схемы: ' + error.message);
         } finally {
             askingToReload = false;
             if (externalText !== undefined && externalText !== offeredText) {
@@ -1014,10 +1046,9 @@ async function resolveCustomTextEditor(document, webviewPanel) {
                     const previousUpdate = DEP.updateQueue.get(updateKey) || Promise.resolve();
                     const currentUpdate = previousUpdate.then(async () => {
                         await diskCheck;
-                        if (externalText !== undefined) {
-                            return;
-                        }
-                        if (!updateDocument.isDirty && updateDocument.getText() !== displayedText) {
+                        if (externalText !== undefined ||
+                            (!updateDocument.isDirty && updateDocument.getText() !== displayedText)) {
+                            pendingDiagramEdit = message.diagram;
                             checkDisk(document.uri);
                             return;
                         }
@@ -1025,6 +1056,7 @@ async function resolveCustomTextEditor(document, webviewPanel) {
                             updateDocument, message.diagram, webviewPanel
                         );
                         displayedText = updateDocument.getText();
+                        pendingDiagramEdit = undefined;
                     }).catch(error => {
                         log('updateDiagram error', error.message);
                         vscode.window.showErrorMessage('Could not apply diagram edits: ' + error.message);

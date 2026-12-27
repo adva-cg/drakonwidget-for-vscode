@@ -601,6 +601,10 @@ function eventListener(event) {
                     "Drakon widget not initialized!"
                 )
             }
+        } else if (_sw_9 === 'goToIconById') {
+            showFindByIdDialog()
+        } else if (_sw_9 === 'findIconText') {
+            showSearchTextDialog()
         } else if (_sw_9 === 'reloadDiagram') {
             reloadDiagramFromFile(event.data.diagram)
         } else if (_sw_9 === 'fileChangePending') {
@@ -1143,13 +1147,13 @@ function initToolbar(typeDiagram) {
         'Показать/скрыть ID',
         'search-s.png',
         showFindByIdDialog,
-        'Перейти к иконе по ID'
+        'Перейти к иконе по ID (Ctrl+G)'
     )
     addToolbarRow(
         toolbar,
         'text.png',
         showSearchTextDialog,
-        'Поиск текста в иконах',
+        'Поиск текста в иконах (Ctrl+F)',
         'workspace-s2.png',
         showGlobalSearchDialog,
         'Глобальный поиск текста в проекте'
@@ -3183,9 +3187,15 @@ function showThemeColorEditor() {
 }
 
 function showFindByIdDialog() {
+    const existingInput = document.querySelector('#drakon-go-to-icon input');
+    if (existingInput) {
+        existingInput.focus();
+        return;
+    }
     closeMenu();
-    
+
     const overlay = document.createElement("div");
+    overlay.id = 'drakon-go-to-icon';
     overlay.style.cssText = `
         position: fixed; top: 0; left: 0; width: 100%; height: 100%;
         background: rgba(0, 0, 0, 0.65); display: flex; align-items: center;
@@ -3301,6 +3311,11 @@ function showFindByIdDialog() {
 }
 
 function showSearchTextDialog() {
+    const existingInput = document.querySelector('#drakon-find-icon-text input');
+    if (existingInput) {
+        existingInput.focus();
+        return;
+    }
     closeMenu();
     
     // Inject styles for list and tags if not already present
@@ -3372,6 +3387,7 @@ function showSearchTextDialog() {
     }
     
     const overlay = document.createElement("div");
+    overlay.id = "drakon-find-icon-text";
     overlay.className = "drakon-search-overlay";
     
     const modal = document.createElement("div");
