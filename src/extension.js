@@ -42,7 +42,8 @@ function activate(context) {
             provider,
             {
                 supportsMultipleEditorsPerDocument:
-                false
+                false,
+                webviewOptions: { retainContextWhenHidden: true }
             }
         )
     )
@@ -172,12 +173,14 @@ async function generateOutputTry(generationType) {
         fileUri = vscode.Uri.file(
             DEP.activeFilename
         );
-        fileContent = await vscode.workspace.fs.readFile(
-            fileUri
-        );
-        drakonContent = new TextDecoder().decode(
-            fileContent
-        );
+        await DEP.updateQueue.get(fileUri.toString());
+        const openDocument = vscode.workspace.textDocuments.find(doc => doc.uri.toString() === fileUri.toString());
+        if (openDocument) {
+            drakonContent = openDocument.getText();
+        } else {
+            fileContent = await vscode.workspace.fs.readFile(fileUri);
+            drakonContent = new TextDecoder().decode(fileContent);
+        }
         diagramName = path.basename(
             DEP.activeFilename,
             '.drakon'
@@ -306,116 +309,34 @@ function getWorkspaceFolder() {
 }
 
 async function handleDiagramUpdate(document, diagram, webviewPanel) {
-    var currentName, errorMessage, newUri, renameError;
-    log(
-        "handleDiagramUpdate called",
-        {
-            documentUri: document.uri.toString(),
-            diagram: diagram
+    const { name, id, ...content } = diagram;
+    const currentName = path.basename(document.fileName, '.' + diagram.type);
+    const text = JSON.stringify(content, null, 2);
+    if (text !== document.getText()) {
+        const edit = new vscode.WorkspaceEdit();
+        edit.replace(document.uri, new vscode.Range(0, 0, document.lineCount, 0), text);
+        if (!await vscode.workspace.applyEdit(edit)) {
+            throw new Error('VS Code rejected the document edit');
         }
-    )
-    try {
-        errorMessage = '';
-        currentName = path.basename(
-            document.fileName,
-            '.' + diagram.type
-        );
-        log("handleDiagramUpdate: имя файла", currentName);
-        log("handleDiagramUpdate: имя схемы", diagram.name);
-        log("handleDiagramUpdate: икон", Object.keys(diagram.items || {}).length);
-        if (currentName !== diagram.name) {
-            newUri = vscode.Uri.file(
-                path.join(
-                    path.dirname(
-                        document.fileName
-                    ),
-                    diagram.name + '.' + diagram
-                    .type
-                )
-            );
-            renameError = null;
-            await vscode.workspace.fs.rename(
-                document.uri,
-                newUri,
-                {overwrite: true}
-            ). catch (
-                err => {
-                    renameError = err;
-                }
-            );
-            if (renameError) {
-                errorMessage = renameError &&
-                renameError.message ? renameError
-                .message: 'Failed to rename file';
-                log(
-                    "Error renaming file",
-                    {error: errorMessage}
-                );
-                vscode.window.showErrorMessage(
-                    'Could not rename file: '
-                    + errorMessage
-                );
-                webviewPanel.webview.postMessage(
-                    {
-                        command: 'revertFilename',
-                        filename: currentName
-                    }
-                );
-                log(
-                    "handleDiagramUpdate: переименование не удалось, сохранение пропущено",
-                    errorMessage
-                );
-                return ;
-            };
-            log(
-                "File renamed",
-                {
-                    oldUri: document.uri.toString(),
-                    newUri: newUri.toString()
-                }
-            );
-            setTimeout(
-                function () {
-                    webviewPanel.dispose();
-                },
-                100
-            )
-        }
-        edit = new vscode.WorkspaceEdit();
-        delete diagram.name;
-        delete diagram.id;
-        edit.replace(
-            document.uri,
-            new vscode.Range(
-                0,
-                0,
-                document.lineCount,
-                0
-            ),
-            JSON.stringify(diagram, null, 2)
-        );
-        await vscode.workspace.applyEdit(
-            edit
-        );
-        await document.save();
-        log(
-            "handleDiagramUpdate: сохранено",
-            {
-                uri: document.uri.toString(),
-                items: Object.keys(diagram.items || {}).length
-            }
-        );
-    } catch (error) {
-        errorMessage = error && error.message
-        ? error.message: 'Failed to save diagram';
-        log(
-            "Error saving diagram",
-            errorMessage
-        );
-        vscode.window.showErrorMessage(
-            'Error saving diagram: ' + errorMessage
-        );
     }
+
+    if (currentName === name) {
+        return document;
+    }
+
+    const newUri = vscode.Uri.joinPath(document.uri, '..', name + '.' + diagram.type);
+    const rename = new vscode.WorkspaceEdit();
+    rename.renameFile(document.uri, newUri);
+    try {
+        if (!await vscode.workspace.applyEdit(rename)) {
+            throw new Error('VS Code rejected the file rename');
+        }
+    } catch (error) {
+        webviewPanel.webview.postMessage({ command: 'revertFilename', filename: currentName });
+        vscode.window.showErrorMessage('Could not rename diagram: ' + error.message);
+        return document;
+    }
+    return vscode.workspace.openTextDocument(newUri);
 }
 
 function hasCustomTheme() {
@@ -682,13 +603,144 @@ function loadStoredCustomThemesIntoWebview(panel) {
 
 
 async function resolveCustomTextEditor(document, webviewPanel) {
-    var content, currentTheme, diagram, fileName, fileNameWithoutExtension, resourcesUri;
+    var currentTheme, resourcesUri;
     log(
         "resolveCustomTextEditor called",
         {
             documentUri: document.uri.toString()
         }
     )
+    let updateDocument = document;
+    let displayedText = document.getText();
+    let diskText = displayedText;
+    let externalText;
+    let askingToReload = false;
+    let editorReady = false;
+    let disposed = false;
+    let diskCheck = Promise.resolve();
+    const updateKey = document.uri.toString();
+    const filename = path.basename(document.fileName);
+    const decode = new TextDecoder();
+    const fileWatcher = vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(vscode.Uri.joinPath(document.uri, '..'), '*'),
+        false, false, true
+    );
+
+    function diagramFromText(text) {
+        const diagram = text ? JSON.parse(text) : { type: 'drakon', items: {} };
+        if (!diagram || typeof diagram !== 'object' || Array.isArray(diagram)) {
+            throw new Error('В файле нет объекта схемы');
+        }
+        diagram.name = path.basename(document.fileName, path.extname(document.fileName));
+        diagram.id = document.fileName;
+        return diagram;
+    }
+
+    function setExternalText(text) {
+        const pending = externalText !== undefined;
+        externalText = text;
+        if (pending !== (externalText !== undefined)) {
+            webviewPanel.webview.postMessage({
+                command: 'fileChangePending', pending: externalText !== undefined
+            });
+        }
+    }
+
+    async function offerReload() {
+        if (disposed || !editorReady || !webviewPanel.active || askingToReload || externalText === undefined) {
+            return;
+        }
+        askingToReload = true;
+        const offeredText = externalText;
+        const reload = 'Перечитать';
+        try {
+            const answer = await vscode.window.showWarningMessage(
+                'Файл «' + filename + '» изменился. Перечитать схему?', reload, 'Позже'
+            );
+            if (answer !== reload || disposed || !webviewPanel.active) {
+                return;
+            }
+            await DEP.updateQueue.get(updateKey);
+            if (disposed || !webviewPanel.active || externalText === undefined) {
+                return;
+            }
+
+            // Сначала проверяем содержимое. Revert File сбрасывает буфер VS Code к файлу.
+            const incomingText = decode.decode(await vscode.workspace.fs.readFile(document.uri));
+            diagramFromText(incomingText);
+            if (disposed || !webviewPanel.active) {
+                return;
+            }
+            if (document.isDirty || document.getText() !== incomingText) {
+                const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+                if (!(input instanceof vscode.TabInputCustom) || input.uri.toString() !== updateKey) {
+                    return;
+                }
+                await vscode.commands.executeCommand('workbench.action.files.revert');
+            }
+            if (disposed || document.isDirty) {
+                throw new Error('VS Code не перечитал документ');
+            }
+            const text = document.getText();
+            const diagram = diagramFromText(text);
+            if (text !== displayedText) {
+                const posted = await webviewPanel.webview.postMessage({ command: 'reloadDiagram', diagram });
+                if (!posted) {
+                    return;
+                }
+                displayedText = text;
+            }
+            diskText = text;
+            setExternalText(undefined);
+        } catch (error) {
+            vscode.window.showErrorMessage('Не удалось перечитать схему: ' + error.message);
+        } finally {
+            askingToReload = false;
+            if (externalText !== undefined && externalText !== offeredText) {
+                void offerReload();
+            }
+        }
+    }
+
+    function checkDisk(uri) {
+        if (uri.toString() !== updateKey || disposed) {
+            return;
+        }
+        diskCheck = diskCheck.then(async () => {
+            const text = decode.decode(await vscode.workspace.fs.readFile(uri));
+            if (disposed || text === externalText) {
+                return;
+            }
+            if (text === diskText || text === displayedText) {
+                diskText = text;
+                setExternalText(undefined);
+                return;
+            }
+            setExternalText(text);
+            void offerReload();
+        }).catch(error => log('Unable to read changed diagram', error.message));
+    }
+
+    if (document.isDirty) {
+        try {
+            diskText = decode.decode(await vscode.workspace.fs.readFile(document.uri));
+        } catch (error) {
+            log('Unable to read saved diagram', error.message);
+        }
+    }
+    const documentChanges = vscode.workspace.onDidChangeTextDocument(event => {
+        if (event.document === document && !document.isDirty && event.contentChanges.length) {
+            checkDisk(document.uri);
+        }
+    });
+    const documentSaves = vscode.workspace.onDidSaveTextDocument(saved => {
+        if (saved === document) {
+            diskText = saved.getText();
+            setExternalText(undefined);
+        }
+    });
+    fileWatcher.onDidChange(checkDisk);
+    fileWatcher.onDidCreate(checkDisk);
     DEP.activeFilename = document.fileName
     webviewPanel.webview.options = {
         enableScripts: true,
@@ -743,40 +795,7 @@ async function resolveCustomTextEditor(document, webviewPanel) {
         )
     }
     DEP.activeWebviews.add(webviewPanel)
-    fileName = fileName = document.fileName;
-    fileNameWithoutExtension = path.basename(
-        fileName,
-        path.extname(fileName)
-    )
-    try {
-        content = document.getText();
-        diagram = content ? JSON.parse(
-            content
-        ): {type: "drakon", items: {}};
-        diagram.name = fileNameWithoutExtension;
-        diagram.id = fileName;
-        webviewPanel.webview.postMessage(
-            {
-                command: 'loadDiagram',
-                diagram: diagram
-            }
-        );
-        webviewPanel.documentUri = document.uri.toString();
-        const pendingItemId = pendingNavigation[document.uri.toString()];
-        if (pendingItemId) {
-            webviewPanel.webview.postMessage({
-                command: 'showItem',
-                itemId: pendingItemId
-            });
-            delete pendingNavigation[document.uri.toString()];
-        }
-        log("Diagram loaded", diagram);
-    } catch (error) {
-        log("Error loading diagram", error);
-        vscode.window.showErrorMessage(
-            'Error loading diagram: ' + error
-        );
-    }
+    webviewPanel.documentUri = updateKey;
     webviewPanel.webview.onDidReceiveMessage(
         async (message) => {
             log(
@@ -966,32 +985,57 @@ async function resolveCustomTextEditor(document, webviewPanel) {
                         updateThemeForAllPanels();
                     }
                     return;
-                case 'updateDiagram': if (
-                    message.diagram
-                ) {
-                    // Сохранения одного документа идут строго по очереди:
-                    // иначе более старое сохранение может завершиться позже
-                    // и затереть свежую схему.
-                    const updateKey = document.uri.toString();
-                    const previousUpdate = DEP.updateQueue.get(
-                        updateKey
-                    ) || Promise.resolve();
-                    const currentUpdate = previousUpdate.then(
-                        () => this.handleDiagramUpdate(
-                            document,
-                            message.diagram,
-                            webviewPanel
-                        )
-                    ).catch(
-                        (error) => log(
-                            "updateDiagram error",
-                            error && error.message
-                        )
-                    );
+                case 'editorReady': {
+                    try {
+                        await webviewPanel.webview.postMessage({
+                            command: 'loadDiagram',
+                            diagram: diagramFromText(displayedText)
+                        });
+                        await webviewPanel.webview.postMessage({ command: 'restoreState' });
+                        editorReady = true;
+                        if (externalText !== undefined) {
+                            webviewPanel.webview.postMessage({ command: 'fileChangePending', pending: true });
+                            void offerReload();
+                        }
+                        const pendingItemId = pendingNavigation[updateKey];
+                        if (pendingItemId) {
+                            delete pendingNavigation[updateKey];
+                            webviewPanel.webview.postMessage({ command: 'showItem', itemId: pendingItemId });
+                        }
+                    } catch (error) {
+                        vscode.window.showErrorMessage('Не удалось открыть схему: ' + error.message);
+                    }
+                    return;
+                }
+                case 'updateDiagram': {
+                    if (!message.diagram) {
+                        return;
+                    }
+                    const previousUpdate = DEP.updateQueue.get(updateKey) || Promise.resolve();
+                    const currentUpdate = previousUpdate.then(async () => {
+                        await diskCheck;
+                        if (externalText !== undefined) {
+                            return;
+                        }
+                        if (!updateDocument.isDirty && updateDocument.getText() !== displayedText) {
+                            checkDisk(document.uri);
+                            return;
+                        }
+                        updateDocument = await this.handleDiagramUpdate(
+                            updateDocument, message.diagram, webviewPanel
+                        );
+                        displayedText = updateDocument.getText();
+                    }).catch(error => {
+                        log('updateDiagram error', error.message);
+                        vscode.window.showErrorMessage('Could not apply diagram edits: ' + error.message);
+                    });
                     DEP.updateQueue.set(updateKey, currentUpdate);
                     await currentUpdate;
+                    if (DEP.updateQueue.get(updateKey) === currentUpdate) {
+                        DEP.updateQueue.delete(updateKey);
+                    }
+                    return;
                 }
-                return ;
                 case 'checkReady':
                 sendLayoutSettings(webviewPanel);
                 webviewPanel
@@ -1005,55 +1049,32 @@ async function resolveCustomTextEditor(document, webviewPanel) {
             }
         }
     )
-    webviewPanel.onDidChangeViewState(
-        function (e) {
-            log(
-                "onDidChangeViewState",
-                e.webviewPanel.visible
-            );
-            if (e.webviewPanel.visible) {
-                sendLayoutSettings(webviewPanel);
-                const content = document.getText();
-                const diagram = content ? JSON
-                .parse(content): {
-                    type: "drakon",
-                    items: {}
-                };
-                diagram.name = fileNameWithoutExtension;
-                diagram.id = fileName;
-                webviewPanel.webview.postMessage(
-                    {
-                        command: 'loadDiagram',
-                        diagram: diagram
-                    }
-                );
-                webviewPanel.webview.postMessage(
-                    {command: 'restoreState'}
-                );
-                if (DEP.isChangeView) {
-                    webviewPanel.webview.postMessage(
-                        {
-                            command: 'сheckClipboard'
-                        }
-                    );
-                    DEP.isChangeView = false;
-                }
-                DEP.activeFilename = document
-                .fileName;
-            } else {
-                DEP.isChangeView = true;
+    webviewPanel.onDidChangeViewState(() => {
+        if (webviewPanel.visible) {
+            sendLayoutSettings(webviewPanel);
+            if (DEP.isChangeView) {
+                webviewPanel.webview.postMessage({ command: 'checkClipboard' });
+                DEP.isChangeView = false;
+            }
+            if (webviewPanel.active) {
+                DEP.activeFilename = document.fileName;
+                checkDisk(document.uri);
+                void offerReload();
+            }
+        } else {
+            DEP.isChangeView = true;
+            if (DEP.activeFilename === document.fileName) {
                 DEP.activeFilename = '';
             }
         }
-    )
-    webviewPanel.onDidDispose(
-        function () {
-            log("webviewPanel disposed");
-            DEP.activeWebviews.delete (
-                webviewPanel
-            );
-        }
-    )
+    });
+    webviewPanel.onDidDispose(() => {
+        disposed = true;
+        fileWatcher.dispose();
+        documentChanges.dispose();
+        documentSaves.dispose();
+        DEP.activeWebviews.delete(webviewPanel);
+    });
 }
 
 async function saveToNewFile(uri, diagram) {

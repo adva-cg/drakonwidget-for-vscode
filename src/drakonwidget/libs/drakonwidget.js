@@ -693,8 +693,13 @@ function DrakonCanvas() {
         var selection;
         tracing.trace('DrakonCanvas.redo');
         if (!isReadonlyImpl(self) && self.edit) {
+            const previousType = self.edit.diagram.type;
             selection = self.edit.redoEdit();
             if (selection) {
+                if (previousType !== self.edit.diagram.type) {
+                    stopMachine(self, 'mouseEvents');
+                    createEventBehavior(self, self.edit.diagram.type);
+                }
                 await loadImages(self);
                 onUndoRedo(self, selection);
             }
@@ -1154,8 +1159,13 @@ function DrakonCanvas() {
         var selection;
         tracing.trace('DrakonCanvas.undo');
         if (!isReadonlyImpl(self) && self.edit) {
+            const previousType = self.edit.diagram.type;
             selection = self.edit.undoEdit();
             if (selection) {
+                if (previousType !== self.edit.diagram.type) {
+                    stopMachine(self, 'mouseEvents');
+                    createEventBehavior(self, self.edit.diagram.type);
+                }
                 await loadImages(self);
                 onUndoRedo(self, selection);
             }
@@ -21766,6 +21776,16 @@ function UndoEdit() {
         edit = { changes: [action] };
         applyEdit(self.diagram, edit);
     }
+    function replaceDiagram(before, after, selection) {
+        const edit = {
+            undo: { snapshot: utils.deepClone(before) },
+            redo: { snapshot: utils.deepClone(after) },
+            before: utils.deepClone(selection),
+            after: []
+        };
+        applyEdit(self.diagram, edit.redo);
+        addUndoRecord(self, edit);
+    }
     function redoEdit() {
         var edit;
         if (self.currentUndo < self.undo.length - 1) {
@@ -21818,6 +21838,7 @@ function UndoEdit() {
     }
     self.forcedChange = forcedChange;
     self.redoEdit = redoEdit;
+    self.replaceDiagram = replaceDiagram;
     self.save = save;
     self.setEditSink = setEditSink;
     self.undoEdit = undoEdit;
@@ -21854,6 +21875,14 @@ function applyChange(diagram, change) {
     }
 }
 function applyEdit(diagram, edit) {
+    if (edit.snapshot) {
+        const access = diagram.access;
+        for (const key of Object.keys(diagram)) {
+            delete diagram[key];
+        }
+        Object.assign(diagram, utils.deepClone(edit.snapshot), { access });
+        return;
+    }
     var _collection_25, changes;
     _collection_25 = edit.changes;
     for (changes of _collection_25) {
@@ -21861,7 +21890,7 @@ function applyEdit(diagram, edit) {
     }
 }
 function createEdit(obj, changes) {
-    var MaxUndo, change, diagram, edit, redo, undo;
+    var change, diagram, edit, redo, undo;
     diagram = obj.diagram;
     undo = createEditStep(diagram.id);
     redo = createEditStep(diagram.id);
@@ -21873,25 +21902,17 @@ function createEdit(obj, changes) {
         undo: undo,
         redo: redo
     };
-    if (obj.currentUndo >= 0) {
-        if (obj.currentUndo < obj.undo.length) {
-            obj.currentUndo++;
-        }
-        obj.undo = obj.undo.slice(0, obj.currentUndo);
-    } else {
-        obj.undo = [];
-        obj.currentUndo = 0;
-    }
-    obj.undo.push(edit);
-    MaxUndo = 50;
-    while (true) {
-        if (obj.undo.length > MaxUndo) {
-            obj.undo.shift();
-        } else {
-            break;
-        }
-    }
+    addUndoRecord(obj, edit);
     return edit;
+}
+function addUndoRecord(obj, edit) {
+    const maxUndo = 50;
+    obj.undo.splice(obj.currentUndo + 1);
+    obj.undo.push(edit);
+    if (obj.undo.length > maxUndo) {
+        obj.undo.shift();
+    }
+    obj.currentUndo = obj.undo.length - 1;
 }
 function createEditStep(diagramId) {
     return {

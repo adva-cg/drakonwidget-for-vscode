@@ -582,6 +582,10 @@ function eventListener(event) {
             }
         } else if (_sw_9 === 'loadDiagram') {
             diagram = event.data.diagram
+            const previousDiagram = isolatedStorage.getItem(diagram.id);
+            if (previousDiagram !== JSON.stringify(diagram)) {
+                isolatedStorage.removeItem('drakon-state');
+            }
             isolatedStorage.setItem(
                 diagram.id,
                 JSON.stringify(diagram)
@@ -596,6 +600,14 @@ function eventListener(event) {
                 console.error(
                     "Drakon widget not initialized!"
                 )
+            }
+        } else if (_sw_9 === 'reloadDiagram') {
+            reloadDiagramFromFile(event.data.diagram)
+        } else if (_sw_9 === 'fileChangePending') {
+            m.fileChangePending = event.data.pending;
+            if (m.drakon.edit) {
+                m.drakon.edit.forcedChange({ access: getDiagramAccess() });
+                m.drakon.redraw();
             }
         } else if (_sw_9 === 'notationInput') {
             insertFromNotationClick()
@@ -1057,12 +1069,12 @@ function initShortcuts() {
     )
     Mousetrap.bind(
         ['ctrl+z', 'command+z'],
-        undo,
+        () => { undo(); return false; },
         "keydown"
     )
     Mousetrap.bind(
-        ['ctrl+y', 'command+y'],
-        redo,
+        ['ctrl+y', 'ctrl+shift+z', 'command+y', 'command+shift+z'],
+        () => { redo(); return false; },
         "keydown"
     )
     Mousetrap.bind(
@@ -1730,6 +1742,7 @@ function main() {
     initShortcuts()
     window.onresize = debounce(onResize, 500)
     registerEventVscode()
+    window.vscode?.postMessage({ command: 'editorReady' })
     document.body.classList.add(
         'vscode-light'
     )
@@ -1811,6 +1824,10 @@ function onThemesChanged() {
     closeMenu()
 }
 
+function getDiagramAccess() {
+    return m.currentMode === 'write' && !m.fileChangePending ? 'write' : 'read';
+}
+
 function openDiagram(currentDiagram) {
     var diagram, diagramStr, sender;
     renderEditorWidget()
@@ -1819,11 +1836,7 @@ function openDiagram(currentDiagram) {
         currentDiagram
     )
     diagram = JSON.parse(diagramStr)
-    if (m.currentMode === "write") {
-        diagram.access = "write"
-    } else {
-        diagram.access = "read"
-    }
+    diagram.access = getDiagramAccess()
     initToolbar(diagram.type)
     m.drakon.setDiagram(
         currentDiagram,
@@ -1962,7 +1975,24 @@ function paste() {
     sendUpdateToVSCode()
 }
 
+function reloadDiagramFromFile(diagram) {
+    const before = JSON.parse(isolatedStorage.getItem(diagram.id));
+    if (before && m.drakon.edit) {
+        m.drakon.edit.replaceDiagram(before, diagram, m.drakon.selection);
+    }
+    isolatedStorage.setItem(diagram.id, JSON.stringify(diagram));
+    openDiagram(diagram.id);
+    saveStateDrakon();
+}
+
 function pushEdit(edit) {
+    if (edit.snapshot) {
+        const diagram = edit.snapshot;
+        isolatedStorage.setItem(diagram.id, JSON.stringify(diagram));
+        initToolbar(diagram.type);
+        sendUpdateToVSCode(diagram);
+        return;
+    }
     var _6_col, _6_it, _6_length, change, changedDiagram, currentDiagram, diagram, diagramStr;
     console.log(
         "pushEdit",
@@ -2005,7 +2035,7 @@ function pushEdit(edit) {
 }
 
 function redo() {
-    m.drakon.redo()
+    return m.drakon.redo()
 }
 
 function registerChange(id, action) {
@@ -2066,7 +2096,7 @@ function renderEditorWidget() {
 function restoreStateDrakon() {
     var saved, savedState;
     saved = isolatedStorage.getItem(
-        "m.drakon-state"
+        "drakon-state"
     )
     console.log(
         'restoreState.drakon:',
@@ -2076,7 +2106,6 @@ function restoreStateDrakon() {
         try {
             savedState = JSON.parse(saved);
             m.drakon.edit.undo = savedState.undo;
-            m.drakon.edit.redo = savedState.redo;
             m.drakon.edit.currentUndo = savedState.currentUndo;
             console.log(
                 'State restored successfully'
@@ -2094,7 +2123,6 @@ function saveStateDrakon() {
     var state;
     state = {
         undo: m.drakon.edit.undo,
-        redo: m.drakon.edit.redo,
         currentUndo: m.drakon.edit.currentUndo
     }
     isolatedStorage.setItem(
@@ -2643,7 +2671,7 @@ function tryGoToDiagram(name) {
 }
 
 function undo() {
-    m.drakon.undo()
+    return m.drakon.undo()
 }
 
 function updateDiagramItem(diagram, itemId, op, fields) {
