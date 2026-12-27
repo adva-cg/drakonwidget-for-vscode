@@ -26,36 +26,7 @@ m.widgets
 m.drakon
 m.currentMode = "write"
 
-    console.log('WEBVIEW_NAMESPACE: ' + WEBVIEW_NAMESPACE);
-
-    // Кастомное хранилище с пространствами
-    const isolatedStorage = {
-        setItem: (key, value) => {
-            const namespacedKey = `${WEBVIEW_NAMESPACE}:${key}`;
-            localStorage.setItem(namespacedKey, JSON.stringify(value));
-        },
-
-        getItem: (key) => {
-            const namespacedKey = `${WEBVIEW_NAMESPACE}:${key}`;
-            const value = localStorage.getItem(namespacedKey);
-            return value ? JSON.parse(value) : null;
-        },
-
-        removeItem: (key) => {
-            const namespacedKey = `${WEBVIEW_NAMESPACE}:${key}`;
-            localStorage.removeItem(namespacedKey);
-        },
-
-        clear: () => {
-            Object.keys(localStorage).forEach(key => {
-                if (key.startsWith(WEBVIEW_NAMESPACE + ':')) {
-                    localStorage.removeItem(key);
-                }
-            });
-        }
-    };
-    // Делаем хранилище глобально доступным для этого WebView
-    window.isolatedStorage = isolatedStorage;
+const isolatedStorage = new Map();
 
     document.getElementById('themes-combobox').addEventListener('change', function () {
         if (window.vscode) {
@@ -327,11 +298,11 @@ function createEmptyDiagram(name) {
     id = generateId(list)
     diagramStr = JSON.stringify(diagram)
     list.push(id)
-    isolatedStorage.setItem(
+    isolatedStorage.set(
         "diagram-list",
         JSON.stringify(list)
     )
-    isolatedStorage.setItem(id, diagramStr)
+    isolatedStorage.set(id, diagramStr)
     return id
 }
 
@@ -452,11 +423,6 @@ function deleteSelection() {
     m.drakon.deleteSelection()
 }
 
-function deleteStateDrakon() {
-    isolatedStorage.removeItem(
-        "drakon-state"
-    )
-}
 
 function div(className) {
     var element;
@@ -473,11 +439,11 @@ function editContent() {
 
 async function editDescription(ign, evt) {
     var currentDescription, currentDiagramId, diagram, diagramStr, newContent;
-    currentDiagramId = isolatedStorage.getItem(
+    currentDiagramId = isolatedStorage.get(
         "current-diagram"
     )
     if (currentDiagramId) {
-        diagramStr = isolatedStorage.getItem(
+        diagramStr = isolatedStorage.get(
             currentDiagramId
         );
         diagram = JSON.parse(diagramStr);
@@ -581,26 +547,7 @@ function eventListener(event) {
                 window.activeGlobalSearchResultsHandler(event.data.results || []);
             }
         } else if (_sw_9 === 'loadDiagram') {
-            diagram = event.data.diagram
-            const previousDiagram = isolatedStorage.getItem(diagram.id);
-            if (previousDiagram !== JSON.stringify(diagram)) {
-                isolatedStorage.removeItem('drakon-state');
-            }
-            isolatedStorage.setItem(
-                diagram.id,
-                JSON.stringify(diagram)
-            )
-            isolatedStorage.setItem(
-                'current-diagram',
-                diagram.id
-            )
-            if (m.drakon) {
-                openDiagram(diagram.id)
-            } else {
-                console.error(
-                    "Drakon widget not initialized!"
-                )
-            }
+            loadDiagramInEditor(event.data.diagram)
         } else if (_sw_9 === 'goToIconById') {
             showFindByIdDialog()
         } else if (_sw_9 === 'findIconText') {
@@ -626,22 +573,17 @@ function eventListener(event) {
                 if (_sw_9 === 'checkClipboard') {
                     checkClipboard()
                 } else {
-                    if (_sw_9 === 'restoreState') {
-                        restoreStateDrakon()
-                    } else {
-                        if (_sw_9 === 'deleteState') {
-                            deleteStateDrakon()
-                        } else {
+                    {
                             if (_sw_9 === 'revertFilename') {
-                                currentDiagram = isolatedStorage.getItem(
+                                currentDiagram = isolatedStorage.get(
                                     "current-diagram"
                                 )
-                                diagramStr = isolatedStorage.getItem(
+                                diagramStr = isolatedStorage.get(
                                     currentDiagram
                                 )
                                 diagram = JSON.parse(diagramStr)
                                 diagram.name = event.data.filename
-                                isolatedStorage.setItem(
+                                isolatedStorage.set(
                                     currentDiagram,
                                     JSON.stringify(diagram)
                                 )
@@ -854,7 +796,6 @@ function eventListener(event) {
                                     }
                                 }
                             }
-                        }
                     }
                 }
             }
@@ -946,7 +887,7 @@ function getCursorForItem(prim, pos, evt) {
 
 function getDiagramList() {
     var list, listStr;
-    listStr = isolatedStorage.getItem(
+    listStr = isolatedStorage.get(
         "diagram-list"
     )
     list = undefined
@@ -968,7 +909,7 @@ function getDiagramObjects() {
     while (true) {
         if (_6_it < _6_length) {
             id = _6_col[_6_it];
-            diagramStr = isolatedStorage.getItem(id)
+            diagramStr = isolatedStorage.get(id)
             diagram = JSON.parse(diagramStr)
             output.diagrams.push(
                 {id: id, name: diagram.name}
@@ -978,7 +919,7 @@ function getDiagramObjects() {
             break;
         }
     }
-    output.currentDiagram = isolatedStorage.getItem(
+    output.currentDiagram = isolatedStorage.get(
         "current-diagram"
     )
     return output
@@ -1832,25 +1773,32 @@ function getDiagramAccess() {
     return m.currentMode === 'write' && !m.fileChangePending ? 'write' : 'read';
 }
 
+async function loadDiagramInEditor(diagram) {
+    try {
+        isolatedStorage.set(diagram.id, JSON.stringify(diagram));
+        await openDiagram(diagram.id);
+        window.vscode?.postMessage({ command: 'diagramRendered' });
+    } catch (error) {
+        console.error('Error rendering diagram:', error.stack || error.message);
+    }
+}
+
 function openDiagram(currentDiagram) {
     var diagram, diagramStr, sender;
     renderEditorWidget()
     sender = createEditSender()
-    diagramStr = isolatedStorage.getItem(
+    diagramStr = isolatedStorage.get(
         currentDiagram
     )
     diagram = JSON.parse(diagramStr)
     diagram.access = getDiagramAccess()
     initToolbar(diagram.type)
-    m.drakon.setDiagram(
+    isolatedStorage.set("current-diagram", currentDiagram)
+    return m.drakon.setDiagram(
         currentDiagram,
         diagram,
         sender,
         true
-    )
-    isolatedStorage.setItem(
-        "current-diagram",
-        currentDiagram
     )
 }
 
@@ -1980,19 +1928,18 @@ function paste() {
 }
 
 function reloadDiagramFromFile(diagram) {
-    const before = JSON.parse(isolatedStorage.getItem(diagram.id));
+    const before = JSON.parse(isolatedStorage.get(diagram.id));
     if (before && m.drakon.edit) {
         m.drakon.edit.replaceDiagram(before, diagram, m.drakon.selection);
     }
-    isolatedStorage.setItem(diagram.id, JSON.stringify(diagram));
+    isolatedStorage.set(diagram.id, JSON.stringify(diagram));
     openDiagram(diagram.id);
-    saveStateDrakon();
 }
 
 function pushEdit(edit) {
     if (edit.snapshot) {
         const diagram = edit.snapshot;
-        isolatedStorage.setItem(diagram.id, JSON.stringify(diagram));
+        isolatedStorage.set(diagram.id, JSON.stringify(diagram));
         initToolbar(diagram.type);
         sendUpdateToVSCode(diagram);
         return;
@@ -2002,10 +1949,10 @@ function pushEdit(edit) {
         "pushEdit",
         JSON.stringify(edit, null, 4)
     )
-    currentDiagram = isolatedStorage.getItem(
+    currentDiagram = isolatedStorage.get(
         "current-diagram"
     )
-    diagramStr = isolatedStorage.getItem(
+    diagramStr = isolatedStorage.get(
         currentDiagram
     )
     diagram = JSON.parse(diagramStr)
@@ -2031,7 +1978,7 @@ function pushEdit(edit) {
         }
     }
     changedDiagram = JSON.stringify(diagram)
-    isolatedStorage.setItem(
+    isolatedStorage.set(
         currentDiagram,
         changedDiagram
     )
@@ -2074,7 +2021,7 @@ function registerEventVscode() {
 
 function reloadCurrent() {
     var current;
-    current = isolatedStorage.getItem(
+    current = isolatedStorage.get(
         "current-diagram"
     )
     if (current) {
@@ -2095,48 +2042,6 @@ function renderEditorWidget() {
         config
     )
     add(editorArea, canvas)
-}
-
-function restoreStateDrakon() {
-    var saved, savedState;
-    saved = isolatedStorage.getItem(
-        "drakon-state"
-    )
-    console.log(
-        'restoreState.drakon:',
-        saved
-    )
-    if (((saved) && (m.drakon)) && (m.drakon.edit)) {
-        try {
-            savedState = JSON.parse(saved);
-            m.drakon.edit.undo = savedState.undo;
-            m.drakon.edit.currentUndo = savedState.currentUndo;
-            console.log(
-                'State restored successfully'
-            );
-        } catch (error) {
-            console.error(
-                'Failed to restore state:',
-                error
-            );
-        }
-    }
-}
-
-function saveStateDrakon() {
-    var state;
-    state = {
-        undo: m.drakon.edit.undo,
-        currentUndo: m.drakon.edit.currentUndo
-    }
-    isolatedStorage.setItem(
-        "drakon-state",
-        JSON.stringify(state)
-    )
-    console.log(
-        'saveStateDrakon:',
-        JSON.stringify(state)
-    )
 }
 
 function saveThemesInStorage() {
@@ -2195,7 +2100,6 @@ function sendUpdateToVSCode(diagram) {
                 diagram: diagram
             }
         );
-        saveStateDrakon()
         console.log(
             "ДРАКОН послали апдейт схемы ",
             JSON.stringify(diagram, null, 2)
@@ -2205,11 +2109,11 @@ function sendUpdateToVSCode(diagram) {
 
 async function setDiagramJson(evt) {
     var beautiful, current, diagram, errTry, newContent, newDiagram;
-    current = isolatedStorage.getItem(
+    current = isolatedStorage.get(
         "current-diagram"
     )
     diagram = JSON.parse(
-        isolatedStorage.getItem(current)
+        isolatedStorage.get(current)
     )
     delete diagram.id
     beautiful = JSON.stringify(
@@ -2237,7 +2141,7 @@ async function setDiagramJson(evt) {
         if (errTry) {
         } else {
             if ((newDiagram.name) && (newDiagram.items)) {
-                isolatedStorage.setItem(
+                isolatedStorage.set(
                     current,
                     newContent
                 )
@@ -2706,10 +2610,10 @@ function updateDiagramItem(diagram, itemId, op, fields) {
 
 function updateFilename(name) {
     var currentDiagram, diagram, diagramStr;
-    currentDiagram = isolatedStorage.getItem(
+    currentDiagram = isolatedStorage.get(
         "current-diagram"
     )
-    diagramStr = isolatedStorage.getItem(
+    diagramStr = isolatedStorage.get(
         currentDiagram
     )
     diagram = JSON.parse(diagramStr)
@@ -2719,7 +2623,7 @@ function updateFilename(name) {
             name + "." + diagram.type
         )
         diagram.name = name
-        isolatedStorage.setItem(
+        isolatedStorage.set(
             currentDiagram,
             JSON.stringify(diagram)
         )
@@ -3270,14 +3174,14 @@ function showFindByIdDialog() {
             return;
         }
         
-        const currentDiagramId = isolatedStorage.getItem("current-diagram");
+        const currentDiagramId = isolatedStorage.get("current-diagram");
         if (!currentDiagramId) {
             errorDiv.innerText = "Ошибка: Диаграмма не открыта.";
             errorDiv.style.display = "block";
             return;
         }
         
-        const diagramStr = isolatedStorage.getItem(currentDiagramId);
+        const diagramStr = isolatedStorage.get(currentDiagramId);
         const diagram = JSON.parse(diagramStr);
         const items = diagram.items || {};
         
@@ -3425,10 +3329,10 @@ function showSearchTextDialog() {
     modal.appendChild(buttons);
     
     // Fetch and search items
-    const currentDiagramId = isolatedStorage.getItem("current-diagram");
+    const currentDiagramId = isolatedStorage.get("current-diagram");
     let items = {};
     if (currentDiagramId) {
-        const diagramStr = isolatedStorage.getItem(currentDiagramId);
+        const diagramStr = isolatedStorage.get(currentDiagramId);
         if (diagramStr) {
             const diagram = JSON.parse(diagramStr);
             items = diagram.items || {};

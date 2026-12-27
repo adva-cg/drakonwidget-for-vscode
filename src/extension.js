@@ -6,7 +6,6 @@ const drakongen = require(
 );
 const { notationToPastePayload } = require('./notation');
 const DRAKON_EDITOR_VIEW_TYPE = 'drakonEditor';
-const DOCUMENT_IDS_KEY = 'documentCustomIds';
 const pendingNavigation = {};
 // --- Статические переменные ---
 
@@ -247,31 +246,13 @@ function getCurrentDateTimeString() {
     ].join('')
 }
 
-async function getDocumentId(doc, context) {
-    var ids;
-    ids = context.globalState.get(
-        DOCUMENT_IDS_KEY
-    ) || {}
-    if (!ids[doc.uri.toString()]) {
-        ids[doc.uri.toString()] = 'drakon-' + hashString(
-            doc.uri.toString()
-        )
-        await context.globalState.update(
-            DOCUMENT_IDS_KEY,
-            ids
-        )
-    }
-    return ids[doc.uri.toString()]
-}
-
-async function getWebviewContent(context, resourcesUri, theme, namespace) {
+async function getWebviewContent(context, resourcesUri, theme) {
     var html, templatePath;
     log(
         "getWebviewContent called",
         {
             resourcesUri: resourcesUri.toString(),
-            theme,
-            namespace
+            theme
         }
     )
     templatePath = vscode.Uri.joinPath(
@@ -288,10 +269,6 @@ async function getWebviewContent(context, resourcesUri, theme, namespace) {
         /\${extPathUri}/g,
         resourcesUri.toString()
     );
-    html = html.replace(
-        /\${namespace}/g,
-        namespace
-    )
     html = html.replace('${branchIconAlignment}', JSON.stringify(getBranchIconAlignment()));
     log("getWebviewContent completed")
     return html
@@ -345,26 +322,6 @@ async function handleDiagramUpdate(document, diagram, webviewPanel) {
 
 function hasCustomTheme() {
     return DEP.customTheme !== null
-}
-
-function hashString(str) {
-    var data, encoder, hash, i;
-    encoder = new TextEncoder();
-    data = encoder.encode(str);
-    hash = 0;
-    i = 0;
-    while (true) {
-        if (i < data.length) {
-            hash = (hash * 31 + data[i]) % 0x100000000
-            i++;
-        } else {
-            break;
-        }
-    }
-    return Math.abs(hash).toString(36).slice(
-        0,
-        8
-    )
 }
 
 function log(message, ...args) {
@@ -614,7 +571,7 @@ function loadStoredCustomThemesIntoWebview(panel) {
 // (Will be inserted later in the file)
 
 
-async function resolveCustomTextEditor(document, webviewPanel) {
+async function resolveCustomTextEditor(document, webviewPanel, token) {
     var currentTheme, resourcesUri;
     log(
         "resolveCustomTextEditor called",
@@ -638,6 +595,16 @@ async function resolveCustomTextEditor(document, webviewPanel) {
         new vscode.RelativePattern(vscode.Uri.joinPath(document.uri, '..'), '*'),
         false, false, true
     );
+    const subscriptions = [fileWatcher];
+    function disposeEditor() {
+        if (disposed) {
+            return;
+        }
+        disposed = true;
+        subscriptions.forEach(subscription => subscription.dispose());
+        DEP.activeWebviews.delete(webviewPanel);
+    }
+    webviewPanel.onDidDispose(disposeEditor);
 
     function diagramFromText(text) {
         const diagram = text ? JSON.parse(text) : { type: 'drakon', items: {} };
@@ -652,7 +619,7 @@ async function resolveCustomTextEditor(document, webviewPanel) {
     function setExternalText(text) {
         const pending = externalText !== undefined;
         externalText = text;
-        if (pending !== (externalText !== undefined)) {
+        if (editorReady && pending !== (externalText !== undefined)) {
             webviewPanel.webview.postMessage({
                 command: 'fileChangePending', pending: externalText !== undefined
             });
@@ -760,20 +727,23 @@ async function resolveCustomTextEditor(document, webviewPanel) {
             log('Unable to read saved diagram', error.message);
         }
     }
-    const documentChanges = vscode.workspace.onDidChangeTextDocument(event => {
+    if (disposed || token?.isCancellationRequested) {
+        disposeEditor();
+        return;
+    }
+    subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => {
         if (event.document === document && !document.isDirty && event.contentChanges.length) {
             checkDisk(document.uri);
         }
-    });
-    const documentSaves = vscode.workspace.onDidSaveTextDocument(saved => {
+    }));
+    subscriptions.push(vscode.workspace.onDidSaveTextDocument(saved => {
         if (saved === document) {
             diskText = saved.getText();
             setExternalText(undefined);
         }
-    });
+    }));
     fileWatcher.onDidChange(checkDisk);
     fileWatcher.onDidCreate(checkDisk);
-    DEP.activeFilename = document.fileName
     webviewPanel.webview.options = {
         enableScripts: true,
         localResourceRoots: [
@@ -791,43 +761,6 @@ async function resolveCustomTextEditor(document, webviewPanel) {
         vscode.ColorThemeKind.Light ? 'vscode-light':
         'vscode-dark'
     )
-    webviewPanel.webview.html = await this.getWebviewContent(
-        this.context,
-        resourcesUri,
-        currentTheme,
-        await getDocumentId(
-            document,
-            this.context
-        )
-    )
-    loadStoredCustomThemesIntoWebview(webviewPanel)
-    const manualTheme = this.context.globalState.get('drakon.manualTheme');
-    if (manualTheme) {
-        const customThemes = this.context.globalState.get('drakon.customThemes') || {};
-        if (customThemes[manualTheme]) {
-            webviewPanel.webview.postMessage({
-                command: 'applyTheme',
-                themeName: manualTheme,
-                themeData: customThemes[manualTheme]
-            });
-        } else {
-            webviewPanel.webview.postMessage({
-                command: 'applyTheme',
-                themeClass: manualTheme,
-                isCustom: true
-            });
-        }
-    } else {
-        webviewPanel.webview.postMessage(
-            {
-                command: 'applyTheme',
-                themeClass: currentTheme,
-                isCustom: false
-            }
-        )
-    }
-    DEP.activeWebviews.add(webviewPanel)
-    webviewPanel.documentUri = updateKey;
     webviewPanel.webview.onDidReceiveMessage(
         async (message) => {
             log(
@@ -1023,7 +956,6 @@ async function resolveCustomTextEditor(document, webviewPanel) {
                             command: 'loadDiagram',
                             diagram: diagramFromText(displayedText)
                         });
-                        await webviewPanel.webview.postMessage({ command: 'restoreState' });
                         editorReady = true;
                         if (externalText !== undefined) {
                             webviewPanel.webview.postMessage({ command: 'fileChangePending', pending: true });
@@ -1100,13 +1032,47 @@ async function resolveCustomTextEditor(document, webviewPanel) {
             }
         }
     });
-    webviewPanel.onDidDispose(() => {
-        disposed = true;
-        fileWatcher.dispose();
-        documentChanges.dispose();
-        documentSaves.dispose();
-        DEP.activeWebviews.delete(webviewPanel);
-    });
+    const html = await this.getWebviewContent(
+        this.context,
+        resourcesUri,
+        currentTheme
+    )
+    if (disposed || token?.isCancellationRequested) {
+        disposeEditor();
+        return;
+    }
+    if (webviewPanel.active) {
+        DEP.activeFilename = document.fileName;
+    }
+    DEP.activeWebviews.add(webviewPanel);
+    webviewPanel.documentUri = updateKey;
+    webviewPanel.webview.html = html;
+    loadStoredCustomThemesIntoWebview(webviewPanel)
+    const manualTheme = this.context.globalState.get('drakon.manualTheme');
+    if (manualTheme) {
+        const customThemes = this.context.globalState.get('drakon.customThemes') || {};
+        if (customThemes[manualTheme]) {
+            webviewPanel.webview.postMessage({
+                command: 'applyTheme',
+                themeName: manualTheme,
+                themeData: customThemes[manualTheme]
+            });
+        } else {
+            webviewPanel.webview.postMessage({
+                command: 'applyTheme',
+                themeClass: manualTheme,
+                isCustom: true
+            });
+        }
+    } else {
+        webviewPanel.webview.postMessage(
+            {
+                command: 'applyTheme',
+                themeClass: currentTheme,
+                isCustom: false
+            }
+        )
+    }
 }
 
 async function saveToNewFile(uri, diagram) {

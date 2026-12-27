@@ -67,10 +67,11 @@ describe('diagram reload in Undo/Redo', () => {
     });
 });
 
-function editorHarness() {
+function editorHarness(getWebviewContent = async () => '') {
     const source = fs.readFileSync(path.join(__dirname, '../extension.js'), 'utf8');
     const messages = [];
     const warnings = [];
+    let htmlAssignments = 0;
     const filename = 'test.drakon';
     const initialText = JSON.stringify({ type: 'drakon', items: {} });
     let text = initialText;
@@ -83,6 +84,10 @@ function editorHarness() {
         active: true,
         webview: {
             asWebviewUri: () => uri,
+            set html(value) {
+                assert.equal(typeof onMessage, 'function');
+                htmlAssignments++;
+            },
             onDidReceiveMessage: handler => { onMessage = handler; },
             postMessage: async message => { messages.push(message); return true; }
         },
@@ -125,7 +130,6 @@ function editorHarness() {
     const sandbox = {
         vscode, path, TextDecoder, pendingNavigation: {},
         DEP: { activeWebviews: new Set(), updateQueue: new Map() },
-        getDocumentId: async () => 'namespace',
         loadStoredCustomThemesIntoWebview() {},
         log() {}
     };
@@ -137,12 +141,14 @@ function editorHarness() {
     const edits = [];
     const provider = {
         context: { globalState: { get: () => undefined } },
-        getWebviewContent: async () => '',
+        getWebviewContent,
         handleDiagramUpdate: async (target, diagram) => { edits.push(diagram); return target; }
     };
     return {
         warnings, messages, edits, document,
         getDiskText: () => diskText,
+        getHtmlAssignments: () => htmlAssignments,
+        startOpening: () => sandbox.resolveCustomTextEditor.call(provider, document, panel),
         async open() {
             await sandbox.resolveCustomTextEditor.call(provider, document, panel);
             await onMessage({ command: 'editorReady' });
@@ -166,6 +172,19 @@ function editorHarness() {
         dispose: () => onDispose()
     };
 }
+
+describe('opening a diagram', () => {
+    it('does not send HTML to a tab closed while the webview template is loading', async () => {
+        let finishTemplate;
+        const editor = editorHarness(() => new Promise(resolve => { finishTemplate = resolve; }));
+        const opening = editor.startOpening();
+        await new Promise(resolve => setImmediate(resolve));
+        editor.dispose();
+        finishTemplate('<html></html>');
+        await opening;
+        assert.equal(editor.getHtmlAssignments(), 0);
+    });
+});
 
 describe('external diagram changes', () => {
     it('offers the disk version once and reloads only when confirmed', async () => {
